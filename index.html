@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Secure & Share — Gov Document</title>
+  <style>
+    :root{--bg:#0f1724;--card:#0b1220;--accent:#6ee7b7;--muted:#9aa4b2}
+    body{font-family:Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial;margin:0;background:linear-gradient(180deg,#071026 0%, #0b1220 100%);color:#e6eef6;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px}
+    .card{width:900px;max-width:100%;background:linear-gradient(180deg, rgba(255,255,255,0.02), rgba(255,255,255,0.01));border-radius:12px;padding:20px;box-shadow:0 8px 30px rgba(2,6,23,0.6)}
+    h1{margin:0 0 6px;font-size:20px}
+    p.lead{margin:0 0 18px;color:var(--muted)}
+    .row{display:flex;gap:16px}
+    .col{flex:1}
+    label{display:block;font-size:13px;color:var(--muted);margin-bottom:6px}
+    input[type=text], input[type=password], textarea{width:100%;padding:10px;border-radius:8px;border:1px solid rgba(255,255,255,0.04);background:transparent;color:inherit}
+    .drop{border:2px dashed rgba(255,255,255,0.04);padding:18px;border-radius:8px;text-align:center;cursor:pointer}
+    button{background:var(--accent);border:none;padding:10px 14px;border-radius:8px;color:#042019;font-weight:600;cursor:pointer}
+    .muted{color:var(--muted);font-size:13px}
+    .actions{display:flex;gap:8px;align-items:center}
+    pre{white-space:pre-wrap;word-break:break-all;background:#03121a;padding:10px;border-radius:8px}
+    footer{margin-top:12px;color:var(--muted);font-size:13px}
+    .small{font-size:12px;color:var(--muted)}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Secure & Share — Government Document</h1>
+    <p class="lead">Encrypt a document locally in your browser, produce a single secure package you can safely share with family, and let them decrypt it with a passphrase. All encryption happens client-side; the file never leaves your machine unless you choose to send it.</p>
+
+    <div class="row" style="margin-bottom:16px">
+      <div class="col">
+        <label>1) Choose file to secure</label>
+        <div id="drop" class="drop">Drag & drop file here or <input id="fileInput" type="file" style="display:none"/></div>
+        <div id="fileInfo" class="small muted" style="margin-top:8px">No file chosen</div>
+      </div>
+      <div style="width:260px">
+        <label>2) Encryption passphrase</label>
+        <input id="password" type="password" placeholder="Create a strong passphrase (share securely)" />
+        <div style="height:8px"></div>
+        <label class="small">Confirm</label>
+        <input id="password2" type="password" placeholder="Repeat passphrase" />
+        <div style="height:10px"></div>
+        <div class="actions">
+          <button id="encryptBtn">Encrypt & Package</button>
+          <button id="clearBtn" style="background:transparent;border:1px solid rgba(255,255,255,0.04);color:var(--muted)">Clear</button>
+        </div>
+      </div>
+    </div>
+
+    <div style="display:flex;gap:16px">
+      <div style="flex:1">
+        <label>3) Output / Share</label>
+        <div id="outputArea">
+          <div class="small muted">After encryption you'll get a <code>.secure</code> package containing encrypted data and metadata. Send that file to family via email/WhatsApp and share the passphrase via a separate secure channel (e.g., phone call).</div>
+          <div style="height:8px"></div>
+          <div id="downloadLink"></div>
+          <div style="height:6px"></div>
+          <div id="packageJson" style="display:none">
+            <label class="small">Package preview (JSON)</label>
+            <pre id="jsonPreview"></pre>
+          </div>
+        </div>
+      </div>
+      <div style="width:320px">
+        <label>4) Recipient — Decrypt</label>
+        <input id="packageFile" type="file" accept=".secure" />
+        <div style="height:8px"></div>
+        <input id="recPassword" type="password" placeholder="Enter passphrase to decrypt" />
+        <div style="height:8px"></div>
+        <div class="actions">
+          <button id="decryptBtn">Decrypt & Download</button>
+          <button id="viewBtn" style="background:transparent;border:1px solid rgba(255,255,255,0.04);color:var(--muted)">View inside</button>
+        </div>
+        <div id="decryptedInfo" style="margin-top:10px"></div>
+      </div>
+    </div>
+
+    <footer>
+      <strong>Security notes:</strong> This uses Web Crypto (PBKDF2 + AES-GCM 256). Passphrase must be shared over a separate secure channel. For multi-recipient, consider asymmetric encryption or a small server that stores per-recipient encrypted keys.
+    </footer>
+  </div>
+
+<script>
+// Utilities
+function bufToBase64(buffer){
+  return btoa(String.fromCharCode(...new Uint8Array(buffer)));
+}
+function base64ToBuf(b64){
+  const bin = atob(b64);
+  const len = bin.length; const buf = new Uint8Array(len);
+  for(let i=0;i<len;i++) buf[i]=bin.charCodeAt(i);
+  return buf.buffer;
+}
+
+async function deriveKey(password, salt, iterations=200000){
+  const enc = new TextEncoder();
+  const passKey = await crypto.subtle.importKey('raw', enc.encode(password), {name:'PBKDF2'}, false, ['deriveKey']);
+  return crypto.subtle.deriveKey({name:'PBKDF2', salt, iterations, hash:'SHA-256'}, passKey, {name:'AES-GCM', length:256}, false, ['encrypt','decrypt']);
+}
+
+async function encryptFile(file, password){
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const key = await deriveKey(password, salt.buffer);
+
+  const arrayBuffer = await file.arrayBuffer();
+  const ciphertext = await crypto.subtle.encrypt({name:'AES-GCM', iv}, key, arrayBuffer);
+
+  return {
+    filename: file.name,
+    type: file.type || 'application/octet-stream',
+    size: file.size,
+    salt: bufToBase64(salt.buffer),
+    iv: bufToBase64(iv.buffer),
+    cipher: bufToBase64(ciphertext)
+  };
+}
+
+async function decryptPackage(pkg, password){
+  const saltBuf = base64ToBuf(pkg.salt);
+  const ivBuf = base64ToBuf(pkg.iv);
+  const cipherBuf = base64ToBuf(pkg.cipher);
+  const key = await deriveKey(password, saltBuf);
+  try{
+    const plain = await crypto.subtle.decrypt({name:'AES-GCM', iv: ivBuf}, key, cipherBuf);
+    return {ok:true, plain, filename: pkg.filename, type: pkg.type};
+  }catch(e){
+    return {ok:false, error: e};
+  }
+}
+
+// DOM
+const drop = document.getElementById('drop');
+const fileInput = document.getElementById('fileInput');
+const fileInfo = document.getElementById('fileInfo');
+let pickedFile = null;
+
+drop.addEventListener('click', ()=> fileInput.click());
+fileInput.addEventListener('change', e=>{ if(e.target.files.length) pickFile(e.target.files[0]); });
+
+['dragenter','dragover'].forEach(ev=> drop.addEventListener(ev, e=>{ e.preventDefault(); drop.style.borderColor='rgba(110,231,183,0.7)'; }));
+['dragleave','drop'].forEach(ev=> drop.addEventListener(ev, e=>{ e.preventDefault(); drop.style.borderColor='rgba(255,255,255,0.04)'; }));
+
+drop.addEventListener('drop', e=>{ if(e.dataTransfer.files.length) pickFile(e.dataTransfer.files[0]); });
+
+function pickFile(f){ pickedFile = f; fileInfo.textContent = `${f.name} — ${f.type || 'unknown'} — ${f.size} bytes`; }
+
+// Actions
+const encryptBtn = document.getElementById('encryptBtn');
+const clearBtn = document.getElementById('clearBtn');
+const password = document.getElementById('password');
+const password2 = document.getElementById('password2');
+const downloadLink = document.getElementById('downloadLink');
+const packageJson = document.getElementById('packageJson');
+const jsonPreview = document.getElementById('jsonPreview');
+
+encryptBtn.addEventListener('click', async ()=>{
+  if(!pickedFile){ alert('Choose a file first'); return; }
+  if(!password.value){ alert('Enter a passphrase'); return; }
+  if(password.value !== password2.value){ alert('Passphrases do not match'); return; }
+  encryptBtn.disabled = true; encryptBtn.textContent = 'Encrypting...';
+  try{
+    const pkg = await encryptFile(pickedFile, password.value);
+    const json = JSON.stringify(pkg);
+    const blob = new Blob([json], {type:'application/json'});
+    const url = URL.createObjectURL(blob);
+    downloadLink.innerHTML = `<a href="${url}" download="${pickedFile.name}.secure">Download .secure package</a> — <button id='copyBtn'>Copy package text</button>`;
+    packageJson.style.display='block'; jsonPreview.textContent = json.slice(0,2000) + (json.length>2000? '\n\n... (truncated)': '');
+    document.getElementById('copyBtn').addEventListener('click', ()=>{ navigator.clipboard.writeText(json); alert('Package JSON copied to clipboard — paste where recipient can fetch it.'); });
+  }catch(e){ alert('Encryption failed: '+e.message); }
+  encryptBtn.disabled = false; encryptBtn.textContent = 'Encrypt & Package';
+});
+
+clearBtn.addEventListener('click', ()=>{
+  pickedFile = null; fileInput.value=''; fileInfo.textContent='No file chosen'; downloadLink.innerHTML=''; packageJson.style.display='none'; jsonPreview.textContent=''; password.value=''; password2.value='';
+});
+
+// Decrypt flow
+const packageFile = document.getElementById('packageFile');
+const recPassword = document.getElementById('recPassword');
+const decryptBtn = document.getElementById('decryptBtn');
+const viewBtn = document.getElementById('viewBtn');
+const decryptedInfo = document.getElementById('decryptedInfo');
+let loadedPackage = null;
+
+packageFile.addEventListener('change', async e=>{
+  const f = e.target.files[0];
+  if(!f) return;
+  const text = await f.text();
+  try{ loadedPackage = JSON.parse(text); decryptedInfo.innerText = `Loaded package: ${loadedPackage.filename} (${loadedPackage.size} bytes)`; }catch(err){ alert('Invalid package file'); loadedPackage=null; }
+});
+
+decryptBtn.addEventListener('click', async ()=>{
+  if(!loadedPackage){ alert('Load a .secure package first'); return; }
+  if(!recPassword.value){ alert('Enter passphrase'); return; }
+  decryptBtn.disabled=true; decryptBtn.textContent='Decrypting...';
+  const res = await decryptPackage(loadedPackage, recPassword.value);
+  if(!res.ok){ alert('Decryption failed — wrong passphrase or corrupted file'); decryptBtn.disabled=false; decryptBtn.textContent='Decrypt & Download'; return; }
+  const blob = new Blob([res.plain], {type: res.type||'application/octet-stream'});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a'); a.href=url; a.download=res.filename; a.textContent = `Download: ${res.filename}`;
+  decryptedInfo.innerHTML = ''; decryptedInfo.appendChild(a);
+  decryptBtn.disabled=false; decryptBtn.textContent='Decrypt & Download';
+});
+
+viewBtn.addEventListener('click', async ()=>{
+  if(!loadedPackage){ alert('Load a .secure package first'); return; }
+  if(!recPassword.value){ alert('Enter passphrase'); return; }
+  viewBtn.disabled=true; viewBtn.textContent='Decrypting...';
+  const res = await decryptPackage(loadedPackage, recPassword.value);
+  if(!res.ok){ alert('Decryption failed — wrong passphrase'); viewBtn.disabled=false; viewBtn.textContent='View inside'; return; }
+  // try to display if small text or image
+  const arr = new Uint8Array(res.plain);
+  const isText = (res.type.startsWith('text/') || res.type==='application/json' || res.type.includes('xml'));
+  if(isText){ const s = new TextDecoder().decode(res.plain); decryptedInfo.innerHTML = `<pre>${escapeHtml(s.slice(0,5000))}${s.length>5000? '\n\n... (truncated)': ''}</pre>`; }
+  else if(res.type.startsWith('image/')){ const blob = new Blob([res.plain], {type: res.type}); const imgUrl = URL.createObjectURL(blob); decryptedInfo.innerHTML = `<img src="${imgUrl}" style="max-width:100%;border-radius:8px"/>`; }
+  else { decryptedInfo.innerHTML = `<div class='small muted'>Decrypted file available for download (click Decrypt & Download)</div>`; }
+  viewBtn.disabled=false; viewBtn.textContent='View inside';
+});
+
+function escapeHtml(s){ return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+
+</script>
+</body>
+</html>
